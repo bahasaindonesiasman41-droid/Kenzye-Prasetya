@@ -1,0 +1,168 @@
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+# ==========================================
+# TUJUAN DASHBOARD
+# ==========================================
+# Memantau performa pendapatan, tren penjualan bulanan & tahunan,
+# serta kontribusi tiap kategori produk dan wilayah cabang.
+
+OUTPUT_DIR = Path("output_analisis")
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# ------------------------------------------
+# 1. PERSIAPAN DATA (Bikin dummy dataset kalau belum ada CSV)
+# ------------------------------------------
+csv_path = Path("data_penjualan_bersih.csv")
+
+if not csv_path.exists():
+    rng = np.random.default_rng(42)
+    tanggal_awal = pd.date_range("2024-01-01", "2025-12-31", freq="D")
+    n = 400
+    tgl_terpilih = rng.choice(tanggal_awal, size=n, replace=True)
+
+    kategori_list = ["Kopi & Minuman", "Makanan Berat", "Pastry & Snack", "Merchandise"]
+    wilayah_list = ["Jakarta", "Bandung", "Surabaya"]
+    harga_dasar = {
+        "Kopi & Minuman": 28000,
+        "Makanan Berat": 42000,
+        "Pastry & Snack": 22000,
+        "Merchandise": 85000,
+    }
+
+    kat_terpilih = rng.choice(kategori_list, size=n, p=[0.4, 0.3, 0.2, 0.1])
+    wil_terpilih = rng.choice(wilayah_list, size=n, p=[0.45, 0.3, 0.25])
+    qty = rng.integers(1, 6, size=n)
+
+    # Sedikit efek tren naik di 2025
+    faktor_tahun = np.where(pd.to_datetime(tgl_terpilih).year == 2025, 1.18, 1.0)
+    total_belanja = np.array([harga_dasar[k] for k in kat_terpilih]) * qty * faktor_tahun
+    total_belanja = np.round(total_belanja, -2).astype(int)
+
+    df_dummy = pd.DataFrame({
+        "id_transaksi": [f"TRX-{i+1:04d}" for i in range(n)],
+        "tanggal": pd.to_datetime(tgl_terpilih).strftime("%Y-%m-%d"),
+        "kategori_produk": kat_terpilih,
+        "wilayah": wil_terpilih,
+        "jumlah_item": qty,
+        "total_pendapatan": total_belanja,
+    })
+    df_dummy.to_csv(csv_path, index=False)
+
+df = pd.read_csv(csv_path)
+
+# ------------------------------------------
+# 2. PEMETAAN KOLOM
+# ------------------------------------------
+# - Waktu     : tanggal
+# - Angka     : jumlah_item, total_pendapatan
+# - Kategori  : kategori_produk, wilayah
+# - Identitas : id_transaksi
+
+# ------------------------------------------
+# 3. KOLOM TURUNAN WAKTU
+# ------------------------------------------
+df["tanggal"] = pd.to_datetime(df["tanggal"])
+df["tahun"] = df["tanggal"].dt.year
+df["bulan"] = df["tanggal"].dt.month
+df["nama_bulan"] = df["tanggal"].dt.strftime("%b")
+df["tahun_bulan"] = df["tanggal"].dt.to_period("M").astype(str)
+df["kuartal"] = df["tanggal"].dt.to_period("Q").astype(str)
+
+# ------------------------------------------
+# 4. PERHITUNGAN KPI (4 KPI utama)
+# ------------------------------------------
+total_pendapatan = df["total_pendapatan"].sum()
+total_transaksi = df["id_transaksi"].nunique()
+rata_rata_nilai_transaksi = df["total_pendapatan"].mean()
+total_item_terjual = df["jumlah_item"].sum()
+
+kpi_df = pd.DataFrame([{
+    "total_pendapatan": total_pendapatan,
+    "total_transaksi": total_transaksi,
+    "rata_rata_nilai_transaksi": round(rata_rata_nilai_transaksi, 2),
+    "total_item_terjual": total_item_terjual,
+}])
+kpi_df.to_csv(OUTPUT_DIR / "kpi_utama.csv", index=False)
+
+# ------------------------------------------
+# 5. PENGELOMPOKAN (GROUPING) PER KATEGORI
+# ------------------------------------------
+grouping_kategori = (
+    df.groupby("kategori_produk", as_index=False)["total_pendapatan"]
+    .agg(total="sum", rata_rata="mean", jumlah_transaksi="count")
+    .sort_values(by="total", ascending=False)
+)
+grouping_kategori["porsi_persen"] = (
+    grouping_kategori["total"] / grouping_kategori["total"].sum() * 100
+).round(2)
+grouping_kategori.to_csv(OUTPUT_DIR / "grouping_kategori_produk.csv", index=False)
+
+grouping_wilayah = (
+    df.groupby("wilayah", as_index=False)["total_pendapatan"]
+    .agg(total="sum", rata_rata="mean", jumlah_transaksi="count")
+    .sort_values(by="total", ascending=False)
+)
+grouping_wilayah["porsi_persen"] = (
+    grouping_wilayah["total"] / grouping_wilayah["total"].sum() * 100
+).round(2)
+grouping_wilayah.to_csv(OUTPUT_DIR / "grouping_wilayah.csv", index=False)
+
+# ------------------------------------------
+# 6. ANALISIS TREN & PERINGKAT
+# ------------------------------------------
+# Tabel per bulan + pertumbuhan bulan ke bulan (MoM)
+tren_bulanan = (
+    df.groupby(["tahun", "bulan", "tahun_bulan"], as_index=False)["total_pendapatan"]
+    .agg(total_pendapatan="sum", rata_rata_transaksi="mean", jumlah_transaksi="count")
+    .sort_values(["tahun", "bulan"])
+)
+tren_bulanan["pertumbuhan_mom_pct"] = (
+    tren_bulanan["total_pendapatan"].pct_change() * 100
+).round(2)
+tren_bulanan.to_csv(OUTPUT_DIR / "tren_bulanan.csv", index=False)
+
+# Pertumbuhan per tahun (YoY)
+pertumbuhan_tahunan = (
+    df.groupby("tahun", as_index=False)["total_pendapatan"]
+    .agg(total_pendapatan="sum", rata_rata_transaksi="mean")
+    .sort_values("tahun")
+)
+pertumbuhan_tahunan["pertumbuhan_yoy_pct"] = (
+    pertumbuhan_tahunan["total_pendapatan"].pct_change() * 100
+).round(2)
+pertumbuhan_tahunan.to_csv(OUTPUT_DIR / "pertumbuhan_tahunan.csv", index=False)
+
+# Periode tertinggi & kategori/nilai tertinggi
+bulan_tertinggi = tren_bulanan.sort_values("total_pendapatan", ascending=False).head(1)
+kategori_tertinggi = grouping_kategori.head(1)
+
+ringkasan_tertinggi = pd.DataFrame([
+    {
+        "metrik": "periode_bulan_tertinggi",
+        "label": bulan_tertinggi["tahun_bulan"].iloc[0],
+        "nilai": bulan_tertinggi["total_pendapatan"].iloc[0],
+        "porsi_atau_pertumbuhan_pct": None,
+    },
+    {
+        "metrik": "kategori_tertinggi",
+        "label": kategori_tertinggi["kategori_produk"].iloc[0],
+        "nilai": kategori_tertinggi["total"].iloc[0],
+        "porsi_atau_pertumbuhan_pct": kategori_tertinggi["porsi_persen"].iloc[0],
+    },
+])
+ringkasan_tertinggi.to_csv(OUTPUT_DIR / "peringkat_tertinggi.csv", index=False)
+
+# Tabel silang (pivot_table) dua kategori
+pivot_produk_wilayah = pd.pivot_table(
+    df,
+    values="total_pendapatan",
+    index="kategori_produk",
+    columns="wilayah",
+    aggfunc="sum",
+    fill_value=0,
+)
+pivot_produk_wilayah.to_csv(OUTPUT_DIR / "pivot_kategori_wilayah.csv")
+
+print("Selesai! File CSV tersimpan di folder:", OUTPUT_DIR.resolve())
